@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Meme Craft</title>
+    <!-- Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React Libraries from a reliable CDN (cdnjs) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.development.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.development.js"></script>
+    <!-- **UPDATED** Babel for JSX compilation (Version 7+) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+        /* Style for the live background canvas */
+        #background-canvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: -1; /* Place it behind all other content */
+        }
+    </style>
+</head>
+<body class="bg-gray-900">
+    <!-- Canvas for the live background -->
+    <canvas id="background-canvas"></canvas>
+    
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // --- Helper Components ---
+
+        const Spinner = ({ text }) => (
+          <div className="flex flex-col justify-center items-center p-4">
+            <div className="w-8 h-8 border-4 border-dashed rounded-full animate-spin border-pink-500"></div>
+            {text && <p className="mt-3 text-yellow-400 text-center">{text}</p>}
+          </div>
+        );
+
+        const MemeDisplay = ({ url, onDownload, emotion }) => (
+          <div className="mt-8 text-center">
+            <h2 className="text-2xl font-semibold text-white mb-4">Your Meme!</h2>
+            <img 
+              src={url} 
+              alt="Generated Meme" 
+              className="max-w-full mx-auto rounded-lg shadow-2xl border-4 border-gray-700" 
+              crossOrigin="anonymous"
+            />
+            {emotion && <p className="mt-4 text-center text-yellow-400 bg-gray-700/50 p-2 rounded-lg">Vibe Detected: {emotion}</p>}
+            <button
+              onClick={onDownload}
+              className="mt-6 bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-6 rounded-lg shadow-lg transition-transform transform hover:scale-105 focus-outline-none focus:ring-2 focus:ring-green-400 focus:ring-opacity-75"
+            >
+              Download Meme
+            </button>
+          </div>
+        );
+
+        // --- Main App Component ---
+
+        const App = () => {
+          // --- Credentials (Hardcoded as requested) ---
+          const GEMINI_API_KEY = 'AIzaSyDWiiETvO7tSnmjkhn-sLqMhyN5EoEhebw';
+          const IMGFLIP_USERNAME = 'JayaDewaRaviChandraB';
+          const IMGFLIP_PASSWORD = 'Jaya@777';
+          
+          const { useState, useEffect, useCallback } = React;
+          const [situation, setSituation] = useState('');
+          const [memeTemplates, setMemeTemplates] = useState([]);
+          const [generatedMemeUrl, setGeneratedMemeUrl] = useState('');
+          const [isLoading, setIsLoading] = useState(false);
+          const [statusText, setStatusText] = useState('');
+          const [error, setError] = useState('');
+          const [finalVibe, setFinalVibe] = useState('');
+          
+          const API_BASE_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent`;
+
+          const callGeminiAPI = async (payload) => {
+              const API_URL = `${API_BASE_URL}?key=${GEMINI_API_KEY}`;
+              const MAX_RETRIES = 3;
+              let delay = 1000; 
+
+              const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+              for (let i = 0; i < MAX_RETRIES; i++) {
+                try {
+                    const response = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    
+                    if ([503, 429].includes(response.status) && i < MAX_RETRIES - 1) {
+                        console.warn(`API server overloaded (Status ${response.status}). Retrying in ${delay / 1000}s...`);
+                        await sleep(delay);
+                        delay *= 2; 
+                        continue; 
+                    }
+
+                    if (!response.ok) {
+                        const errorBody = await response.text();
+                        console.error(`API Error: Status ${response.status}`, errorBody);
+                        setError(`API Error (${response.status}). Check console for details.`);
+                        return null;
+                    }
+                    const result = await response.json();
+                    if (!result.candidates || result.candidates.length === 0) {
+                        console.error("API Error: No candidates. Possible safety block.", result.promptFeedback);
+                        setError(`API blocked the request. Reason: ${result.promptFeedback?.blockReason || 'Content Filter'}`);
+                        return null;
+                    }
+                    return result; 
+                } catch (err) {
+                    console.error("Fetch Error:", err);
+                    setError("A network error occurred. Check your internet connection.");
+                    return null; 
+                }
+              }
+              setError("The AI model is currently overloaded. Please try again in a moment.");
+              return null;
+          };
+
+          const getVibeDescription = async (text) => {
+              const systemPrompt = `Analyze the user's text and describe the core situation and its primary emotion in a concise descriptive phrase. For example, for "when my wifi dies during an exam", respond with "frustration with failing technology at a critical moment". For "i am happy", respond with "a simple feeling of happiness". Respond ONLY with this descriptive phrase.`;
+              const payload = { contents: [{ parts: [{ text: `"${text}"` }] }], systemInstruction: { parts: [{ text: systemPrompt }] } };
+              const result = await callGeminiAPI(payload);
+              return result?.candidates?.[0]?.content?.parts?.[0]?.text.trim();
+          };
+          
+          const getTemplateSuggestion = async (vibe) => {
+              const systemPrompt = `You are a meme expert. The core vibe is "${vibe}". Suggest the single best, most popular imgflip meme template name for this vibe. Respond ONLY with the name of the template (e.g., "Futurama Fry", "Drake Hotline Bling").`;
+              const payload = { contents: [{ parts: [{ text: `Vibe: ${vibe}` }] }], systemInstruction: { parts: [{ text: systemPrompt }] } };
+              const result = await callGeminiAPI(payload);
+              return result?.candidates?.[0]?.content?.parts?.[0]?.text.trim();
+          };
+
+          const getCreativeCaptions = async (situation, templateName, boxCount) => {
+              const systemPrompt = `You are a creative meme writer. The user's situation is "${situation}". The chosen meme template is "${templateName}", which requires exactly ${boxCount} captions. Write a funny, concise caption for each of the ${boxCount} boxes. Respond ONLY with a valid JSON object: {"captions": ["text for box 1", "text for box 2", ...]}`;
+              const payload = {
+                  contents: [{ parts: [{ text: `Situation: ${situation}, Template: ${templateName}, Captions Needed: ${boxCount}` }] }],
+                  systemInstruction: { parts: [{ text: systemPrompt }] },
+                  generationConfig: { responseMimeType: "application/json" }
+              };
+              const result = await callGeminiAPI(payload);
+              const memeData = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+              return memeData ? JSON.parse(memeData) : null;
+          };
+
+          useEffect(() => {
+            const fetchTemplates = async () => {
+              try {
+                const response = await fetch('https://api.imgflip.com/get_memes');
+                const data = await response.json();
+                if (data.success) setMemeTemplates(data.data.memes);
+                else setError('Could not fetch meme templates.');
+              } catch (err) { setError('A network error occurred while fetching templates.'); }
+            };
+            fetchTemplates();
+          }, []);
+
+          const handleGenerateMeme = async () => {
+            if (!situation.trim()) { setError('Please enter a situation or mood.'); return; }
+
+            setIsLoading(true);
+            setGeneratedMemeUrl('');
+            setError('');
+            setFinalVibe('');
+
+            try {
+              if (memeTemplates.length === 0) { setError("Meme templates haven't loaded yet."); setIsLoading(false); return; }
+
+              setStatusText("🧠 Step 1/3: Analyzing the vibe...");
+              const detectedVibe = await getVibeDescription(situation);
+
+              if (!detectedVibe) { if (!error) setError("AI could not describe the vibe."); setIsLoading(false); return; }
+              
+              setStatusText(`🤔 Step 2/3: Vibe is "${detectedVibe}". Finding a template...`);
+              const suggestedTemplateName = await getTemplateSuggestion(detectedVibe);
+
+              if (!suggestedTemplateName) { if (!error) setError("AI couldn't think of a template for that vibe."); setIsLoading(false); return; }
+
+              let selectedTemplate = memeTemplates.find(t => t.name.toLowerCase() === suggestedTemplateName.toLowerCase());
+              const params = new URLSearchParams();
+
+              if (!selectedTemplate) {
+                console.warn(`AI suggested "${suggestedTemplateName}", but it was not found. Using fallback.`);
+                selectedTemplate = memeTemplates.find(t => t.name.toLowerCase() === "disappointed black guy") || memeTemplates[0];
+                params.append('text0', `Vibe: "${detectedVibe}"`);
+                params.append('text1', `(But couldn't find the template)`);
+              } else {
+                 setStatusText(`✍️ Step 3/3: Template is "${suggestedTemplateName}". Writing captions...`);
+                 const captionsResponse = await getCreativeCaptions(situation, suggestedTemplateName, selectedTemplate.box_count);
+                 
+                 if (captionsResponse && captionsResponse.captions) {
+                    captionsResponse.captions.forEach((caption, index) => {
+                        if (index < selectedTemplate.box_count) {
+                            params.append(`boxes[${index}][text]`, caption);
+                        }
+                    });
+                 } else {
+                    params.append('boxes[0][text]', situation);
+                 }
+              }
+
+              setStatusText("😂 Creating your meme...");
+              params.append('template_id', selectedTemplate.id);
+              params.append('username', IMGFLIP_USERNAME);
+              params.append('password', IMGFLIP_PASSWORD);
+              
+              const response = await fetch('https://api.imgflip.com/caption_image', { method: 'POST', body: params });
+              const data = await response.json();
+
+              if (data.success) {
+                setGeneratedMemeUrl(data.data.url);
+                setFinalVibe(detectedVibe);
+              } else { setError(data.error_message || 'Failed to create meme.'); }
+            } catch (err) {
+              setError('A critical error occurred. Check the console.');
+              console.error(err);
+            } finally {
+              setIsLoading(false);
+              setStatusText('');
+            }
+          };
+
+          const handleDownloadMeme = useCallback(() => {
+            if (!generatedMemeUrl) return;
+            fetch(generatedMemeUrl, { mode: 'cors' })
+              .then(response => response.blob())
+              .then(blob => {
+                const url = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'meme-craft.jpg';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.URL.revokeObjectURL(url);
+              })
+              .catch(err => {
+                  console.error("Download failed:", err);
+                  setError("Could not download meme due to browser security policy. Try right-clicking the image and saving.")
+              });
+          }, [generatedMemeUrl]);
+          
+          return (
+            <div className="min-h-screen text-white font-sans flex flex-col items-center justify-center p-4 relative">
+              <div className="w-full max-w-2xl bg-gray-800/80 backdrop-blur-sm shadow-2xl rounded-2xl p-8 border border-gray-700">
+                  <header className="text-center mb-8">
+                    <h1 className="text-5xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-purple-400 to-pink-600">
+                      Meme Craft
+                    </h1>
+                    <p className="text-gray-400 mt-2">The AI-powered meme synthesizer.</p>
+                  </header>
+                  
+                  <main>
+                    <div className="flex flex-col gap-4">
+                      <input
+                        type="text"
+                        value={situation}
+                        onChange={(e) => setSituation(e.target.value)}
+                        placeholder="e.g., When I get a brilliant idea"
+                        className="w-full px-4 py-3 bg-gray-700 border border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-pink-500 text-white placeholder-gray-500 transition-all duration-300 hover:border-pink-500"
+                      />
+                      <button
+                        onClick={handleGenerateMeme}
+                        disabled={isLoading}
+                        className="w-full bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white font-bold py-3 px-6 rounded-lg shadow-lg transition-transform transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-pink-400 focus:ring-opacity-75 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {isLoading ? 'Crafting...' : 'Craft Meme'}
+                      </button>
+                    </div>
+
+                    {error && <p className="mt-4 text-center text-red-400 bg-red-900/50 p-3 rounded-lg">{error}</p>}
+                    
+                    {isLoading && !generatedMemeUrl && <Spinner text={statusText} />}
+
+                    {generatedMemeUrl && <MemeDisplay url={generatedMemeUrl} onDownload={handleDownloadMeme} emotion={finalVibe} />}
+                  </main>
+                </div>
+                <footer className="text-center mt-6 text-gray-500 text-sm">
+                  <p>Powered by Imgflip & Gemini APIs.</p>
+                </footer>
+            </div>
+          );
+        };
+
+        const container = document.getElementById('root');
+        const root = ReactDOM.createRoot(container);
+        root.render(<App />);
+    </script>
+
+    <script>
+        // Script for the live background animation
+        const canvas = document.getElementById('background-canvas');
+        const ctx = canvas.getContext('2d');
+
+        let shapes = [];
+        const shapeCount = 25;
+        const colors = ['#a855f7', '#ec4899', '#f9a8d4', '#d8b4fe'];
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+
+        class Shape {
+            constructor() {
+                this.x = Math.random() * canvas.width;
+                this.y = Math.random() * canvas.height;
+                this.size = Math.random() * 40 + 10;
+                this.speedX = (Math.random() - 0.5) * 0.5;
+                this.speedY = (Math.random() - 0.5) * 0.5;
+                this.color = colors[Math.floor(Math.random() * colors.length)];
+                this.type = Math.random() > 0.5 ? 'circle' : 'square';
+            }
+
+            update() {
+                this.x += this.speedX;
+                this.y += this.speedY;
+
+                if (this.x > canvas.width + this.size || this.x < -this.size) {
+                    this.x = this.speedX > 0 ? -this.size : canvas.width + this.size;
+                }
+                if (this.y > canvas.height + this.size || this.y < -this.size) {
+                    this.y = this.speedY > 0 ? -this.size : canvas.height + this.size;
+                }
+            }
+
+            draw() {
+                ctx.fillStyle = this.color;
+                ctx.globalAlpha = 0.4;
+                if (this.type === 'circle') {
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                    ctx.fill();
+                } else {
+                    ctx.fillRect(this.x, this.y, this.size, this.size);
+                }
+            }
+        }
+
+        function init() {
+            shapes = [];
+            for (let i = 0; i < shapeCount; i++) {
+                shapes.push(new Shape());
+            }
+        }
+
+        function animate() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            for (let i = 0; i < shapes.length; i++) {
+                shapes[i].update();
+                shapes[i].draw();
+            }
+            requestAnimationFrame(animate);
+        }
+
+        window.addEventListener('resize', () => {
+            resizeCanvas();
+            init();
+        });
+
+        resizeCanvas();
+        init();
+        animate();
+    </script>
+</body>
+</html>
+
